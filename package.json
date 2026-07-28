@@ -1,0 +1,41 @@
+{
+  "name": "multistream-desktop",
+  "version": "0.1.0",
+  "productName": "Relay Multistream",
+  "private": true,
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "build": "tsc && vite build && tsc -p electron/tsconfig.json",
+    "preview": "vite preview",
+    "start": "electron .",
+    "dist": "npm run build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "vite": "latest",
+    "typescript": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "lucide-react": "latest",
+    "concurrently": "latest",
+    "wait-on": "latest",
+    "@types/node": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest"
+    ,"electron-updater": "latest"
+  },
+  "devDependencies": {
+    "electron": "latest",
+    "electron-builder": "latest"
+  },
+  "build": {
+    "appId": "com.relay.multistream",
+    "productName": "Relay Multistream",
+    "directories": {"output":"release"},
+    "files": ["dist/**/*", "dist-electron/**/*", "work/ffmpeg/**/*", "package.json"],
+    "win": {"target":"nsis"},
+    "nsis": {"oneClick":false, "allowToChangeInstallationDirectory":true, "createDesktopShortcut":true, "createStartMenuShortcut":true}
+    ,"publish": {"provider":"github","owner":"Takemicom","repo":"relay-multistream","private":true}
+  }
+}

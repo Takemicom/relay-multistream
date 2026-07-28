@@ -27,5 +27,5 @@ export class StreamManager extends EventEmitter {
 
   stop(id:number) { const p=this.processes.get(id); if(!p)return; this.stopping.add(id); p.kill('SIGTERM'); this.processes.delete(id); this.emit('event',{id,state:'ready'} satisfies StreamEvent); }
   stopAll() { [...this.processes.keys()].forEach(id=>this.stop(id)); }
-  private fail(target:StreamTarget,message:string) { this.emit('event',{id:target.id,state:'error',message} satisfies StreamEvent); const retry=(this.retries.get(target.id)||0)+1; this.retries.set(target.id,retry); if(retry<=5&&!this.stopping.has(target.id)) setTimeout(()=>this.start(target, process.env.RELAY_INPUT || 'rtmp://127.0.0.1:1935/live'), Math.min(retry*3000,15000)); }
+  private fail(target:StreamTarget,message:string) { this.emit('event',{id:target.id,state:'error',message} satisfies StreamEvent); const retry=(this.retries.get(target.id)||0)+1; this.retries.set(target.id,retry); if(retry<=5&&!this.stopping.has(target.id)) setTimeout(()=>this.start(target, process.env.RELAY_INPUT || 'rtmp://127.0.0.1:1935/live/relay'), Math.min(retry*3000,15000)); }
 }

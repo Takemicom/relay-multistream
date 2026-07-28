@@ -27,6 +27,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path work/ffmpeg | Out-Null
           Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip' -OutFile work/ffmpeg/ffmpeg.zip
           Expand-Archive work/ffmpeg/ffmpeg.zip work/ffmpeg -Force
+      - name: Download MediaMTX
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path work/mediamtx | Out-Null
+          Invoke-WebRequest -Uri 'https://github.com/bluenviron/mediamtx/releases/download/v1.18.2/mediamtx_v1.18.2_windows_amd64.zip' -OutFile work/mediamtx/mediamtx.zip
+          Expand-Archive work/mediamtx/mediamtx.zip work/mediamtx -Force
       - name: Build installer
         run: npm run dist
         env:

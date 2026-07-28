@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path work/ffmpeg | Out-Null
-          Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip' -OutFile work/ffmpeg/ffmpeg.zip
+          Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' -OutFile work/ffmpeg/ffmpeg.zip
           Expand-Archive work/ffmpeg/ffmpeg.zip work/ffmpeg -Force
       - name: Download MediaMTX
         shell: pwsh

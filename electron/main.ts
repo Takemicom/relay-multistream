@@ -58,7 +58,7 @@ app.whenReady().then(() => {
   startMediaMtx();
   createWindow();
   manager.on('event', (event) => win?.webContents.send('stream:event', event));
-  ipcMain.handle('stream:start', (_, targets, input) => { targets.forEach((target: any) => manager.start(target, input || INPUT_URL)); return true; });
+  ipcMain.handle('stream:start', (_, targets) => { targets.forEach((target: any) => manager.start(target, INPUT_URL)); return true; });
   ipcMain.handle('stream:stop', (_, id) => { id ? manager.stop(id) : manager.stopAll(); return true; });
   ipcMain.handle('stream:input', () => ({ server: OBS_SERVER, key: OBS_KEY, url: INPUT_URL }));
   ipcMain.handle('config:load', () => loadConnections());

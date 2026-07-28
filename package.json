@@ -1,6 +1,6 @@
 {
   "name": "multistream-desktop",
-  "version": "0.1.6",
+  "version": "0.1.8",
   "productName": "Relay Multistream",
   "private": true,
   "main": "dist-electron/main.js",

@@ -3,5 +3,6 @@ dist/
 dist-electron/
 release/
 work/ffmpeg/
+work/mediamtx/
 *.log
 .env

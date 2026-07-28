@@ -12,9 +12,11 @@ const bundledRoot = app.isPackaged
   : path.join(app.getAppPath(), 'work');
 const bundledFfmpeg = path.join(bundledRoot, 'ffmpeg', 'ffmpeg-master-latest-win64-gpl', 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 const manager = new StreamManager(process.env.FFMPEG_PATH || bundledFfmpeg);
-const OBS_SERVER = 'rtmp://127.0.0.1:1935/live';
-const OBS_KEY = 'relay';
-const INPUT_URL = `${OBS_SERVER}/${OBS_KEY}`;
+// MediaMTX expects the publishing path inside OBS's Server field.  Splitting
+// it into server `/live` and key `relay` lets OBS connect but then makes the
+// RTMP session terminate while publishing.
+const OBS_SERVER = 'rtmp://127.0.0.1:1935/live/relay';
+const INPUT_URL = OBS_SERVER;
 const configPath = () => path.join(app.getPath('userData'), 'connections.json');
 
 type PersistedConnection = { id:number; name:string; url:string; key:string; enabled:boolean };
@@ -46,7 +48,7 @@ function startMediaMtx() {
   const executable = path.join(bundledRoot, 'mediamtx', 'mediamtx.exe');
   if (!existsSync(executable)) { console.warn('MediaMTX is missing:', executable); return; }
   const config = path.join(app.getPath('userData'), 'mediamtx.yml');
-  writeFileSync(config, 'logLevel: info\nrtmp: true\nrtmpAddress: :1935\napi: true\napiAddress: 127.0.0.1:9997\npathDefaults:\n  source: publisher\n');
+  writeFileSync(config, 'logLevel: info\nrtmp: true\nrtmpAddress: :1935\napi: true\napiAddress: 127.0.0.1:9997\npaths:\n  live/relay:\n    source: publisher\n');
   mediaMtx = spawn(executable, [config], { windowsHide: true });
   mediaMtx.on('error', (error) => console.error('MediaMTX error', error));
   mediaMtx.on('exit', () => { mediaMtx = undefined; });
@@ -62,9 +64,9 @@ async function inputStatus() {
     if (!response.ok) throw new Error(`MediaMTX API returned ${response.status}`);
     const payload = await response.json() as { items?: Array<{ name?: string; ready?: boolean; source?: { type?: string } }> };
     const input = payload.items?.find((item) => item.name === 'live/relay');
-    return { server: OBS_SERVER, key: OBS_KEY, url: INPUT_URL, receiving: Boolean(input?.ready || input?.source?.type === 'rtmp') };
+    return { server: OBS_SERVER, key: '', url: INPUT_URL, receiving: Boolean(input?.ready || input?.source?.type === 'rtmp') };
   } catch {
-    return { server: OBS_SERVER, key: OBS_KEY, url: INPUT_URL, receiving: false };
+    return { server: OBS_SERVER, key: '', url: INPUT_URL, receiving: false };
   }
 }
 

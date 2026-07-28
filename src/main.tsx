@@ -28,7 +28,7 @@ declare global {
 
 const labels: Record<State, string> = { disabled: 'Отключено', ready: 'Готово', live: 'В эфире', connecting: 'Подключение', error: 'Ошибка' };
 const colors: Record<State, string> = { disabled: 'muted', ready: 'ready', live: 'live', connecting: 'connecting', error: 'error' };
-const emptyInput: InputInfo = { server: 'rtmp://127.0.0.1:1935/live', key: 'relay', url: 'rtmp://127.0.0.1:1935/live/relay', receiving: false };
+const emptyInput: InputInfo = { server: 'rtmp://127.0.0.1:1935/live/relay', key: '', url: 'rtmp://127.0.0.1:1935/live/relay', receiving: false };
 
 function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -158,7 +158,7 @@ function App() {
         <div className="source-status"><span className={`dot ${input.receiving ? 'live' : 'connecting'}`} />{input.receiving ? 'ПОТОК ПОЛУЧЕН' : 'ОЖИДАЕМ OBS'}</div>
         <button className="outline-btn" onClick={() => setShowObsHelp(!showObsHelp)}>{showObsHelp ? 'Скрыть настройки' : 'Настроить OBS'}</button>
       </section>
-      {showObsHelp && <section className="obs-guide"><div><span>СЕРВЕР В OBS</span><code>{input.server}</code><button aria-label="Скопировать сервер" onClick={() => copy(input.server)}><Clipboard size={15} /></button></div><div><span>КЛЮЧ ПОТОКА В OBS</span><code>{input.key}</code><button aria-label="Скопировать ключ" onClick={() => copy(input.key)}><Clipboard size={15} /></button></div><p>В OBS откройте «Настройки → Трансляция», выберите «Настраиваемый…» и вставьте сервер и ключ. Затем нажмите «Запустить трансляцию» в OBS.</p></section>}
+      {showObsHelp && <section className="obs-guide"><div><span>СЕРВЕР В OBS</span><code>{input.server}</code><button aria-label="Скопировать сервер" onClick={() => copy(input.server)}><Clipboard size={15} /></button></div><div><span>КЛЮЧ ПОТОКА В OBS</span><code>{input.key || 'Оставьте пустым'}</code></div><p>В OBS откройте «Настройки → Трансляция», выберите «Настраиваемый…», вставьте сервер и оставьте поле ключа пустым. Затем нажмите «Запустить трансляцию» в OBS.</p></section>}
       <div className="metrics">
         <div><span>АКТИВНЫЕ ПЛАТФОРМЫ</span><strong>{enabledCount ? <>{liveConnections.length} <em>/ {enabledCount}</em></> : 'Нет целей'}</strong></div>
         <div><span>ОБЩИЙ БИТРЕЙТ</span><strong>{running ? '8.4' : '—'} <em>{running ? 'Мбит/с' : ''}</em></strong></div>

@@ -1,6 +1,6 @@
 {
   "name": "multistream-desktop",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "productName": "Relay Multistream",
   "private": true,
   "main": "dist-electron/main.js",
@@ -32,6 +32,7 @@
   "build": {
     "appId": "com.relay.multistream",
     "productName": "Relay Multistream",
+    "artifactName": "Relay-Multistream-Setup-${version}.${ext}",
     "directories": {"output":"release"},
     "files": ["dist/**/*", "dist-electron/**/*", "assets/**/*", "work/ffmpeg/**/*", "work/mediamtx/**/*", "package.json"],
     "asarUnpack": ["work/**/*"],

@@ -40,7 +40,7 @@ function App() {
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [form, setForm] = useState({ name: '', url: '', key: '' });
-  const [version, setVersion] = useState('0.1.6');
+  const [version, setVersion] = useState('0.1.9');
   const [update, setUpdate] = useState<{ status: UpdateState; version?: string; message?: string }>({ status: 'idle' });
   const [logs, setLogs] = useState<string[]>(['RTMP-приёмник для OBS запущен', 'Ожидаем входящий поток из OBS']);
 

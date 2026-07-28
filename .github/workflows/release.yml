@@ -21,6 +21,9 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Set application version from the release tag
+        shell: pwsh
+        run: npm version $env:GITHUB_REF_NAME.TrimStart('v') --no-git-tag-version --allow-same-version
       - name: Download FFmpeg
         shell: pwsh
         run: |

@@ -9,7 +9,7 @@
     "build": "tsc && vite build && tsc -p electron/tsconfig.json",
     "preview": "vite preview",
     "start": "electron .",
-    "dist": "npm run build && electron-builder --win nsis"
+    "dist": "npm run build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
@@ -23,7 +23,7 @@
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest"
-    ,"electron-updater": "latest"
+    ,"electron-updater": "^6.8.0"
   },
   "devDependencies": {
     "electron": "latest",

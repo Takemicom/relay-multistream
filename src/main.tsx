@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Activity, CircleHelp, Eye, EyeOff, FileText, LayoutDashboard, Link2, Plus, Radio, Settings, ShieldCheck, Trash2, Wifi, X, Zap } from 'lucide-react';
 import './styles.css';
 
-declare global { interface Window { relay?: { start:(targets:unknown[],input:string)=>Promise<unknown>; stop:(id?:number)=>Promise<unknown>; onEvent:(cb:(event:any)=>void)=>()=>void } } }
+declare global { interface Window { relay?: { start:(targets:unknown[],input:string)=>Promise<unknown>; stop:(id?:number)=>Promise<unknown>; loadConnections:()=>Promise<Connection[]>; saveConnections:(connections:Connection[])=>Promise<unknown>; clearConnections:()=>Promise<unknown>; onEvent:(cb:(event:any)=>void)=>()=>void } } }
 
 type State = 'disabled' | 'ready' | 'live' | 'connecting' | 'error';
 type Connection = { id:number; name:string; url:string; key:string; enabled:boolean; state:State; uptime:number };
@@ -18,9 +18,10 @@ const colors:Record<State,string>={disabled:'muted',ready:'ready',live:'live',co
 
 function App(){
  const [connections,setConnections]=useState<Connection[]>(()=>{try{return JSON.parse(localStorage.getItem('relay.connections')||'null')||initial}catch{return initial}});
- const [selected,setSelected]=useState(1); const [running,setRunning]=useState(false); const [showKey,setShowKey]=useState(false); const [modal,setModal]=useState(false); const [logs,setLogs]=useState<string[]>(['Система готова к работе','Конфигурация подключений загружена','FFmpeg: ожидание входного потока']);
+ const [selected,setSelected]=useState(1); const [running,setRunning]=useState(false); const [showKey,setShowKey]=useState(false); const [modal,setModal]=useState(false); const [storageReady,setStorageReady]=useState(!window.relay); const [logs,setLogs]=useState<string[]>(['Система готова к работе','Конфигурация подключений загружена','FFmpeg: ожидание входного потока']);
  const [form,setForm]=useState({name:'',url:'',key:''}); const active=connections.find(x=>x.id===selected)||connections[0];
- useEffect(()=>{localStorage.setItem('relay.connections',JSON.stringify(connections))},[connections]);
+ useEffect(()=>{if(!storageReady)return;localStorage.setItem('relay.connections',JSON.stringify(connections));window.relay?.saveConnections(connections)},[connections,storageReady]);
+ useEffect(()=>{if(!window.relay){setStorageReady(true);return;}window.relay.loadConnections().then(saved=>{if(saved.length){setConnections(saved);setSelected(saved[0].id)}}).catch(()=>{}).finally(()=>setStorageReady(true))},[]);
  useEffect(()=>{if(!running)return; const t=setInterval(()=>setConnections(cs=>cs.map(c=>c.state==='live'?{...c,uptime:c.uptime+1}:c)),1000);return()=>clearInterval(t)},[running]);
  useEffect(()=>window.relay?.onEvent((event:any)=>setConnections(cs=>cs.map(c=>c.id===event.id?{...c,state:event.state}:c))),[]);
  const enabledCount=connections.filter(c=>c.enabled).length; const liveCount=connections.filter(c=>c.state==='live').length;

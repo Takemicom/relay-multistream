@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Check, CircleHelp, Clipboard, Eye, EyeOff, FileText, LayoutDashboard, Link2, MonitorUp, Plus, Radio, RefreshCw, Settings, ShieldCheck, Trash2, Wifi, X, Zap } from 'lucide-react';
+import { Activity, BookOpen, Check, CircleHelp, Clipboard, Eye, EyeOff, LayoutDashboard, Link2, MonitorUp, Plus, Radio, RefreshCw, ShieldCheck, Trash2, Wifi, X, Zap } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
 type State = 'disabled' | 'ready' | 'live' | 'connecting' | 'error';
 type Connection = { id: number; name: string; url: string; key: string; enabled: boolean; state: State; uptime: number };
-type InputInfo = { server: string; key: string; url: string; receiving: boolean };
+type VideoInfo = { codec: string; width?: number; height?: number; fps?: number };
+type AudioInfo = { codec: string };
+type InputInfo = { server: string; key: string; url: string; receiving: boolean; inboundBitrateMbps: number | null; outboundBitrateMbps: number | null; video: VideoInfo | null; audio: AudioInfo | null };
+type TargetDiagnostic = { id: number; name: string; status: 'ok' | 'error'; message: string };
+type Diagnostics = { input: InputInfo; targets: TargetDiagnostic[] };
 type UpdateState = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'dev' | 'error';
 
 declare global {
@@ -14,6 +18,7 @@ declare global {
       start: (targets: Connection[], input: string) => Promise<unknown>;
       stop: (id?: number) => Promise<unknown>;
       getInput: () => Promise<InputInfo>;
+      diagnose: (targets: Connection[]) => Promise<Diagnostics>;
       getAppInfo: () => Promise<{ version: string }>;
       loadConnections: () => Promise<Connection[]>;
       saveConnections: (connections: Connection[]) => Promise<unknown>;
@@ -28,7 +33,7 @@ declare global {
 
 const labels: Record<State, string> = { disabled: 'Отключено', ready: 'Готово', live: 'В эфире', connecting: 'Подключение', error: 'Ошибка' };
 const colors: Record<State, string> = { disabled: 'muted', ready: 'ready', live: 'live', connecting: 'connecting', error: 'error' };
-const emptyInput: InputInfo = { server: 'rtmp://127.0.0.1:1935/live/relay', key: '', url: 'rtmp://127.0.0.1:1935/live/relay', receiving: false };
+const emptyInput: InputInfo = { server: 'rtmp://127.0.0.1:1935/live/relay', key: '', url: 'rtmp://127.0.0.1:1935/live/relay', receiving: false, inboundBitrateMbps: null, outboundBitrateMbps: null, video: null, audio: null };
 
 function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -37,17 +42,25 @@ function App() {
   const [input, setInput] = useState<InputInfo>(emptyInput);
   const [showKey, setShowKey] = useState(false);
   const [showObsHelp, setShowObsHelp] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [form, setForm] = useState({ name: '', url: '', key: '' });
-  const [version, setVersion] = useState('0.1.9');
+  const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
+  const [diagnosticsChecking, setDiagnosticsChecking] = useState(false);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [version, setVersion] = useState('0.1.18');
   const [update, setUpdate] = useState<{ status: UpdateState; version?: string; message?: string }>({ status: 'idle' });
   const [logs, setLogs] = useState<string[]>(['RTMP-приёмник для OBS запущен', 'Ожидаем входящий поток из OBS']);
 
   const active = connections.find((connection) => connection.id === selected) ?? null;
   const enabledCount = connections.filter((connection) => connection.enabled).length;
   const liveConnections = connections.filter((connection) => connection.state === 'live');
-  const liveUptime = Math.max(0, ...liveConnections.map((connection) => connection.uptime));
+  const connectingConnections = connections.filter((connection) => connection.state === 'connecting');
+  const activeLiveConnections = running ? liveConnections : [];
+  const activeConnectingConnections = running ? connectingConnections : [];
+  const liveUptime = Math.max(0, ...activeLiveConnections.map((connection) => connection.uptime));
+  const streamInterrupted = running && activeLiveConnections.length === 0 && activeConnectingConnections.length === 0;
   const canStart = input.receiving && enabledCount > 0 && !running;
   const setupMessage = enabledCount === 0 ? 'Сначала добавьте платформу' : 'Подайте поток из OBS, чтобы запустить мультистрим';
 
@@ -77,7 +90,11 @@ function App() {
   }, [running]);
 
   useEffect(() => window.relay?.onEvent((event) => {
-    setConnections((items) => items.map((connection) => connection.id === event.id ? { ...connection, state: event.state } : connection));
+    setConnections((items) => items.map((connection) => {
+      if (connection.id !== event.id) return connection;
+      if (!connection.enabled) return { ...connection, state: 'disabled', uptime: 0 };
+      return { ...connection, state: event.state, uptime: event.state === 'live' ? connection.uptime : 0 };
+    }));
     if (event.message) setLogs((items) => [`${event.message}`, ...items]);
   }), []);
 
@@ -88,8 +105,31 @@ function App() {
 
   const time = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   const saveConnections = (next: Connection[]) => setConnections(next);
-  const toggle = (id: number) => saveConnections(connections.map((connection) => connection.id === id ? { ...connection, enabled: !connection.enabled, state: !connection.enabled ? 'ready' : 'disabled' } : connection));
+  const toggle = (id: number) => {
+    const target = connections.find((connection) => connection.id === id);
+    if (!target) return;
+
+    if (target.enabled) {
+      window.relay?.stop(id).catch(() => undefined);
+      saveConnections(connections.map((connection) => connection.id === id ? { ...connection, enabled: false, state: 'disabled', uptime: 0 } : connection));
+      if (connections.filter((connection) => connection.id !== id && connection.enabled).length === 0) setRunning(false);
+      return;
+    }
+
+    const updated: Connection = { ...target, enabled: true, state: running ? 'connecting' : 'ready', uptime: 0 };
+    saveConnections(connections.map((connection) => connection.id === id ? updated : connection));
+    if (running) window.relay?.start([updated], input.url).catch(() => undefined);
+  };
   const updateActive = (patch: Partial<Connection>) => active && saveConnections(connections.map((connection) => connection.id === active.id ? { ...connection, ...patch } : connection));
+  const runDiagnostics = () => {
+    if (!window.relay) return;
+    setDiagnosticsChecking(true);
+    setDiagnosticsError(null);
+    window.relay.diagnose(connections).then((result) => {
+      setDiagnostics(result);
+      setInput(result.input);
+    }).catch(() => setDiagnosticsError('Не удалось выполнить проверку.')).finally(() => setDiagnosticsChecking(false));
+  };
   const remove = (id: number) => {
     const next = connections.filter((connection) => connection.id !== id);
     saveConnections(next);
@@ -133,9 +173,8 @@ function App() {
       <div className="brand"><div className="brandmark"><Radio size={18} /></div><span>RELAY</span><small>v{version}</small></div>
       <nav>
         <button className="nav active"><LayoutDashboard size={18} />Обзор</button>
-        <button className="nav"><Link2 size={18} />Подключения</button>
-        <button className="nav"><FileText size={18} />Журнал</button>
-        <button className="nav" onClick={() => setShowSettings(true)}><Settings size={18} />Настройки</button>
+        <button className={`nav ${showGuide ? 'active' : ''}`} onClick={() => setShowGuide(true)}><BookOpen size={18} />Руководство</button>
+        <button className="nav" onClick={() => setShowSettings(true)}><RefreshCw size={18} />Обновление</button>
       </nav>
       <div className="side-title">ПЛАТФОРМЫ <button aria-label="Добавить платформу" onClick={() => setShowConnectionModal(true)}><Plus size={15} /></button></div>
       <div className="platforms">
@@ -146,10 +185,10 @@ function App() {
     <main>
       <header>
         <div><div className="eyebrow">ОБЗОР / МУЛЬТИСТРИМ</div><h1>Центр управления</h1><p>Один поток. Несколько платформ.</p></div>
-        <div className="header-right"><div className="status-pill"><span className={`dot ${canStart || running ? 'live' : 'connecting'}`} />{running ? 'Мультистрим в эфире' : canStart ? 'Готово к запуску' : 'Требуется настройка'}</div><button className="icon-btn" aria-label="Помощь по OBS" onClick={() => setShowObsHelp(true)}><CircleHelp size={18} /></button></div>
+        <div className="header-right"><div className="status-pill"><span className={`dot ${streamInterrupted ? 'error' : activeLiveConnections.length > 0 ? 'live' : 'connecting'}`} />{streamInterrupted ? 'Трансляция прервана' : activeLiveConnections.length > 0 ? 'Мультистрим в эфире' : running ? 'Подключаем платформы' : canStart ? 'Готово к запуску' : 'Требуется настройка'}</div><button className="icon-btn" aria-label="Открыть руководство" onClick={() => setShowGuide(true)}><CircleHelp size={18} /></button></div>
       </header>
       <section className="hero">
-        <div><div className="hero-kicker"><Zap size={15} /> LIVE CONTROL</div><h2>{running ? 'Трансляция идёт' : 'Настройте поток перед запуском'}</h2><p>{running ? 'Поток отправляется на выбранные платформы.' : setupMessage}</p></div>
+        <div><div className="hero-kicker"><Zap size={15} /> LIVE CONTROL</div><h2>{streamInterrupted ? 'Трансляция прервана' : activeLiveConnections.length > 0 ? 'Трансляция идёт' : running ? 'Подключаем платформы…' : 'Настройте поток перед запуском'}</h2><p>{streamInterrupted ? 'Проверьте последние события: Relay покажет ответ платформы.' : activeLiveConnections.length > 0 ? 'Поток отправляется на выбранные платформы.' : running ? 'Relay устанавливает соединение с выбранными платформами.' : setupMessage}</p></div>
         {running ? <button className="stop" onClick={stop}><span />Остановить</button> : enabledCount === 0 ? <button className="start" onClick={() => setShowConnectionModal(true)}><Plus size={17} />Добавить платформу</button> : <button className="start" disabled={!canStart} onClick={start}><Radio size={17} />Запустить мультистрим</button>}
       </section>
       <section className={`source-card ${input.receiving ? 'received' : ''}`}>
@@ -160,8 +199,8 @@ function App() {
       </section>
       {showObsHelp && <section className="obs-guide"><div><span>СЕРВЕР В OBS</span><code>{input.server}</code><button aria-label="Скопировать сервер" onClick={() => copy(input.server)}><Clipboard size={15} /></button></div><div><span>КЛЮЧ ПОТОКА В OBS</span><code>{input.key || 'Оставьте пустым'}</code></div><p>В OBS откройте «Настройки → Трансляция», выберите «Настраиваемый…», вставьте сервер и оставьте поле ключа пустым. Затем нажмите «Запустить трансляцию» в OBS.</p></section>}
       <div className="metrics">
-        <div><span>АКТИВНЫЕ ПЛАТФОРМЫ</span><strong>{enabledCount ? <>{liveConnections.length} <em>/ {enabledCount}</em></> : 'Нет целей'}</strong></div>
-        <div><span>ОБЩИЙ БИТРЕЙТ</span><strong>{running ? '8.4' : '—'} <em>{running ? 'Мбит/с' : ''}</em></strong></div>
+        <div><span>АКТИВНЫЕ ПЛАТФОРМЫ</span><strong>{enabledCount ? <>{activeLiveConnections.length} <em>/ {enabledCount}</em></> : 'Нет целей'}</strong></div>
+        <div><span>ОБЩИЙ БИТРЕЙТ</span><strong>{!running || input.outboundBitrateMbps == null ? '—' : input.outboundBitrateMbps.toFixed(1)} <em>{running && input.outboundBitrateMbps != null ? 'Мбит/с' : ''}</em></strong></div>
         <div><span>ВРЕМЯ В ЭФИРЕ</span><strong>{time(liveUptime)}</strong></div>
         <div><span>ВХОДНОЙ ПОТОК</span><strong className={input.receiving ? 'online' : 'waiting'}><i />{input.receiving ? 'ПОЛУЧЕН' : 'НЕ ПОДКЛЮЧЁН'}</strong></div>
       </div>
@@ -172,12 +211,14 @@ function App() {
         </div>
         <div className="right-col">
           <div className="panel details"><div className="panel-head"><div><h3>Детали подключения</h3><p>{active ? 'Настройки выбранной платформы' : 'Выберите платформу из списка'}</p></div></div>{active ? <><label>НАЗВАНИЕ<input value={active.name} onChange={(event) => updateActive({ name: event.target.value })} /></label><label>RTMP URL<div className="input-icon"><Link2 size={15} /><input value={active.url} onChange={(event) => updateActive({ url: event.target.value })} /></div></label><label>STREAM KEY<div className="input-icon"><ShieldCheck size={15} /><input type={showKey ? 'text' : 'password'} value={active.key} onChange={(event) => updateActive({ key: event.target.value })} /><button aria-label="Показать или скрыть ключ" onClick={() => setShowKey(!showKey)}>{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label><div className="security"><ShieldCheck size={17} /><div><b>Защищённое хранение</b><span>Ключ шифруется и не покидает устройство</span></div></div></> : <div className="empty-details"><Link2 size={24} /><b>Платформа не выбрана</b><p>Выберите существующую или добавьте новую платформу.</p></div>}</div>
+          <div className="panel diagnostics"><div className="panel-head"><div><h3>Диагностика</h3><p>Проверка потока OBS и RTMP-адресов</p></div><button className="outline-btn" disabled={diagnosticsChecking} onClick={runDiagnostics}><RefreshCw size={15} />{diagnosticsChecking ? 'Проверяем…' : 'Проверить'}</button></div>{diagnosticsError && <p className="error-note">{diagnosticsError}</p>}{diagnostics ? <div className="diagnostics-list"><div className="diagnostic-row"><span>Поток OBS</span><b className={diagnostics.input.receiving ? 'ok' : 'problem'}>{diagnostics.input.receiving ? 'Получен' : 'Не подключён'}</b></div><div className="diagnostic-row"><span>Видео</span><b>{diagnostics.input.video ? [diagnostics.input.video.codec, diagnostics.input.video.width && diagnostics.input.video.height ? `${diagnostics.input.video.width}×${diagnostics.input.video.height}` : '', diagnostics.input.video.fps ? `${diagnostics.input.video.fps} FPS` : ''].filter(Boolean).join(' · ') : 'Не определено'}</b></div><div className="diagnostic-row"><span>Аудио</span><b>{diagnostics.input.audio?.codec ?? 'Не определено'}</b></div><div className="diagnostic-row"><span>Битрейт из OBS</span><b>{diagnostics.input.inboundBitrateMbps == null ? 'Подождите 3 секунды' : `${diagnostics.input.inboundBitrateMbps.toFixed(1)} Мбит/с`}</b></div><div className="diagnostics-targets">{diagnostics.targets.length ? diagnostics.targets.map((target) => <div className="diagnostic-target" key={target.id}><span className={`dot ${target.status === 'ok' ? 'live' : 'error'}`} /><div><b>{target.name}</b><span>{target.message}</span></div></div>) : <p>Нет включённых площадок для проверки.</p>}</div></div> : <div className="diagnostics-empty">Нажмите «Проверить» перед запуском, чтобы убедиться, что OBS подключён, а серверы площадок доступны.</div>}</div>
           <div className="panel log"><div className="panel-head"><div><h3>Последние события</h3><p>Системный журнал</p></div><Activity size={17} /></div>{logs.slice(0, 4).map((log, index) => <div className="log-row" key={`${log}-${index}`}><span className={index === 0 ? 'log-dot active' : 'log-dot'} /><span>{log}</span><time>сейчас</time></div>)}</div>
         </div>
       </section>
     </main>
     {showConnectionModal && <div className="modal-bg"><div className="modal"><button className="close" aria-label="Закрыть" onClick={() => setShowConnectionModal(false)}><X size={18} /></button><h2>Новое назначение</h2><p>Добавьте RTMP-платформу, куда Relay отправит поток из OBS.</p><label>НАЗВАНИЕ<input placeholder="Например, YouTube" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>RTMP URL<input placeholder="rtmp://…" value={form.url} onChange={(event) => setForm({ ...form, url: event.target.value })} /></label><label>STREAM KEY<input type="password" placeholder="Введите ключ платформы" value={form.key} onChange={(event) => setForm({ ...form, key: event.target.value })} /></label><button className="start full" disabled={!form.name.trim() || !form.url.trim() || !form.key.trim()} onClick={add}>Сохранить платформу</button></div></div>}
-    {showSettings && <div className="modal-bg"><div className="modal settings-modal"><button className="close" aria-label="Закрыть" onClick={() => setShowSettings(false)}><X size={18} /></button><h2>Настройки</h2><div className="setting-row"><div><b>Версия приложения</b><span>Relay Multistream v{version}</span></div><Check size={18} /></div><div className="setting-row update-row"><div><b>Обновления</b><span>{updateText[update.status]}</span></div>{update.status === 'downloaded' ? <button className="start" onClick={() => window.relay?.installUpdate()}>Установить</button> : update.status === 'available' ? <button className="start" onClick={() => window.relay?.downloadUpdate()}>Загрузить</button> : <button className="outline-btn" disabled={update.status === 'checking'} onClick={checkForUpdate}><RefreshCw size={15} />Проверить</button>}</div>{update.message && <p className="error-note">{update.message}</p>}</div></div>}
+    {showGuide && <div className="modal-bg"><section className="modal guide-modal" aria-label="Руководство Relay"><button className="close" aria-label="Закрыть" onClick={() => setShowGuide(false)}><X size={18} /></button><div className="guide-heading"><div className="guide-icon"><BookOpen size={20} /></div><div><span>RELAY MULTISTREAM</span><h2>Руководство по запуску</h2><p>От OBS до первого эфира — по шагам.</p></div></div><div className="guide-steps"><article><b>1</b><div><h3>Подайте поток из OBS</h3><p>В OBS откройте «Настройки → Трансляция», выберите «Настраиваемый…» и укажите сервер Relay.</p><code>{input.server}</code><button className="guide-copy" onClick={() => copy(input.server)}><Clipboard size={14} />Скопировать сервер</button><p className="guide-note">Поле «Ключ потока» в OBS оставьте пустым.</p></div></article><article><b>2</b><div><h3>Добавьте площадку</h3><p>Нажмите «Добавить», впишите название, RTMP-адрес и ключ из кабинета площадки. Ключ хранится локально в зашифрованном виде.</p></div></article><article><b>3</b><div><h3>Проверьте соединение</h3><p>Нажмите «Проверить» в блоке «Диагностика». Должны появиться «Поток OBS: Получен» и зелёная отметка у нужной площадки.</p></div></article><article><b>4</b><div><h3>Запустите мультистрим</h3><p>Включите нужные тумблеры и нажмите «Запустить мультистрим». Статус «В эфире» означает, что площадка приняла поток.</p></div></article></div><div className="guide-grid"><section><h3>Если Twitch не подключается</h3><p>Используйте адрес <code>rtmp://ingest.global-contribute.live-video.net/app</code> и текущий ключ Twitch. Если через 30 секунд появится ошибка, посмотрите «Последние события».</p></section><section><h3>Управление эфиром</h3><p>Тумблер останавливает только одну площадку. Кнопка «Остановить» завершает весь мультистрим, но не выключает OBS.</p></section><section><h3>Безопасность</h3><p>Не отправляйте ключи трансляций в чат и не показывайте их на скриншотах. При подозрении на утечку обновите ключ в кабинете площадки.</p></section></div></section></div>}
+    {showSettings && <div className="modal-bg"><div className="modal settings-modal"><button className="close" aria-label="Закрыть" onClick={() => setShowSettings(false)}><X size={18} /></button><h2>Обновление</h2><div className="setting-row"><div><b>Версия приложения</b><span>Relay Multistream v{version}</span></div><Check size={18} /></div><div className="setting-row update-row"><div><b>Обновления</b><span>{updateText[update.status]}</span></div>{update.status === 'downloaded' ? <button className="start" onClick={() => window.relay?.installUpdate()}>Установить</button> : update.status === 'available' ? <button className="start" onClick={() => window.relay?.downloadUpdate()}>Загрузить</button> : <button className="outline-btn" disabled={update.status === 'checking'} onClick={checkForUpdate}><RefreshCw size={15} />Проверить</button>}</div>{update.message && <p className="error-note">{update.message}</p>}</div></div>}
   </div>;
 }
 

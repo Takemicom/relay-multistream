@@ -49,7 +49,7 @@ function App() {
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [diagnosticsChecking, setDiagnosticsChecking] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
-  const [version, setVersion] = useState('0.1.18');
+  const [version, setVersion] = useState('0.1.19');
   const [update, setUpdate] = useState<{ status: UpdateState; version?: string; message?: string }>({ status: 'idle' });
   const [logs, setLogs] = useState<string[]>(['RTMP-приёмник для OBS запущен', 'Ожидаем входящий поток из OBS']);
 
@@ -100,7 +100,8 @@ function App() {
 
   useEffect(() => window.relay?.onUpdate((event) => {
     const versionFromEvent = typeof event.info === 'object' ? event.info?.version : undefined;
-    setUpdate({ status: event.status, version: versionFromEvent });
+    const message = typeof event.info === 'string' ? event.info : undefined;
+    setUpdate((current) => ({ status: event.status, version: versionFromEvent ?? current.version, message }));
   }), []);
 
   const time = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -166,7 +167,7 @@ function App() {
     setUpdate({ status: 'checking' });
     window.relay.checkForUpdate().then((result) => setUpdate(result)).catch((error) => setUpdate({ status: 'error', message: String(error) }));
   };
-  const updateText: Record<UpdateState, string> = { idle: 'Проверка ещё не выполнялась', checking: 'Проверяем обновления…', current: 'Установлена последняя версия', available: `Доступна версия ${update.version ?? ''}`.trim(), downloading: 'Загрузка обновления…', downloaded: 'Обновление готово к установке', dev: 'Проверка обновлений доступна в установленном приложении', error: 'Не удалось проверить обновления' };
+  const updateText: Record<UpdateState, string> = { idle: 'Проверяем наличие обновлений…', checking: 'Проверяем наличие обновлений…', current: 'Нет доступных обновлений', available: `Найдено обновление v${update.version ?? ''}. Загрузка начнётся автоматически.`.trim(), downloading: update.version ? `Скачиваем обновление v${update.version} автоматически…` : 'Скачиваем обновление автоматически…', downloaded: 'Обновление загружено. Перезапустите приложение для установки.', dev: 'Проверка обновлений доступна в установленном приложении', error: 'Не удалось проверить обновления' };
 
   return <div className="app">
     <aside>
@@ -218,7 +219,7 @@ function App() {
     </main>
     {showConnectionModal && <div className="modal-bg"><div className="modal"><button className="close" aria-label="Закрыть" onClick={() => setShowConnectionModal(false)}><X size={18} /></button><h2>Новое назначение</h2><p>Добавьте RTMP-платформу, куда Relay отправит поток из OBS.</p><label>НАЗВАНИЕ<input placeholder="Например, YouTube" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>RTMP URL<input placeholder="rtmp://…" value={form.url} onChange={(event) => setForm({ ...form, url: event.target.value })} /></label><label>STREAM KEY<input type="password" placeholder="Введите ключ платформы" value={form.key} onChange={(event) => setForm({ ...form, key: event.target.value })} /></label><button className="start full" disabled={!form.name.trim() || !form.url.trim() || !form.key.trim()} onClick={add}>Сохранить платформу</button></div></div>}
     {showGuide && <div className="modal-bg"><section className="modal guide-modal" aria-label="Руководство Relay"><button className="close" aria-label="Закрыть" onClick={() => setShowGuide(false)}><X size={18} /></button><div className="guide-heading"><div className="guide-icon"><BookOpen size={20} /></div><div><span>RELAY MULTISTREAM</span><h2>Руководство по запуску</h2><p>От OBS до первого эфира — по шагам.</p></div></div><div className="guide-steps"><article><b>1</b><div><h3>Подайте поток из OBS</h3><p>В OBS откройте «Настройки → Трансляция», выберите «Настраиваемый…» и укажите сервер Relay.</p><code>{input.server}</code><button className="guide-copy" onClick={() => copy(input.server)}><Clipboard size={14} />Скопировать сервер</button><p className="guide-note">Поле «Ключ потока» в OBS оставьте пустым.</p></div></article><article><b>2</b><div><h3>Добавьте площадку</h3><p>Нажмите «Добавить», впишите название, RTMP-адрес и ключ из кабинета площадки. Ключ хранится локально в зашифрованном виде.</p></div></article><article><b>3</b><div><h3>Проверьте соединение</h3><p>Нажмите «Проверить» в блоке «Диагностика». Должны появиться «Поток OBS: Получен» и зелёная отметка у нужной площадки.</p></div></article><article><b>4</b><div><h3>Запустите мультистрим</h3><p>Включите нужные тумблеры и нажмите «Запустить мультистрим». Статус «В эфире» означает, что площадка приняла поток.</p></div></article></div><div className="guide-grid"><section><h3>Если Twitch не подключается</h3><p>Используйте адрес <code>rtmp://ingest.global-contribute.live-video.net/app</code> и текущий ключ Twitch. Если через 30 секунд появится ошибка, посмотрите «Последние события».</p></section><section><h3>Управление эфиром</h3><p>Тумблер останавливает только одну площадку. Кнопка «Остановить» завершает весь мультистрим, но не выключает OBS.</p></section><section><h3>Безопасность</h3><p>Не отправляйте ключи трансляций в чат и не показывайте их на скриншотах. При подозрении на утечку обновите ключ в кабинете площадки.</p></section></div></section></div>}
-    {showSettings && <div className="modal-bg"><div className="modal settings-modal"><button className="close" aria-label="Закрыть" onClick={() => setShowSettings(false)}><X size={18} /></button><h2>Обновление</h2><div className="setting-row"><div><b>Версия приложения</b><span>Relay Multistream v{version}</span></div><Check size={18} /></div><div className="setting-row update-row"><div><b>Обновления</b><span>{updateText[update.status]}</span></div>{update.status === 'downloaded' ? <button className="start" onClick={() => window.relay?.installUpdate()}>Установить</button> : update.status === 'available' ? <button className="start" onClick={() => window.relay?.downloadUpdate()}>Загрузить</button> : <button className="outline-btn" disabled={update.status === 'checking'} onClick={checkForUpdate}><RefreshCw size={15} />Проверить</button>}</div>{update.message && <p className="error-note">{update.message}</p>}</div></div>}
+    {showSettings && <div className="modal-bg"><div className="modal settings-modal"><button className="close" aria-label="Закрыть" onClick={() => setShowSettings(false)}><X size={18} /></button><h2>Обновление</h2><div className="setting-row update-row"><div><b>Обновления</b><span>{updateText[update.status]}</span></div>{update.status === 'downloaded' ? <button className="start" onClick={() => window.relay?.installUpdate()}>Перезапустить</button> : <button className="outline-btn" disabled={update.status === 'checking' || update.status === 'downloading' || update.status === 'available'} onClick={checkForUpdate}><RefreshCw size={15} />{update.status === 'downloading' || update.status === 'available' ? 'Скачивается…' : 'Проверить'}</button>}</div>{update.message && <p className="error-note">{update.message}</p>}</div></div>}
   </div>;
 }
 

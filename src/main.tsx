@@ -49,7 +49,7 @@ function App() {
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [diagnosticsChecking, setDiagnosticsChecking] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
-  const [version, setVersion] = useState('0.1.19');
+  const [version, setVersion] = useState('0.1.20');
   const [update, setUpdate] = useState<{ status: UpdateState; version?: string; message?: string }>({ status: 'idle' });
   const [logs, setLogs] = useState<string[]>(['RTMP-приёмник для OBS запущен', 'Ожидаем входящий поток из OBS']);
 

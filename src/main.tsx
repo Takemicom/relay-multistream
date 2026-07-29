@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './styles.css';
 
 type State = 'disabled' | 'ready' | 'live' | 'connecting' | 'error';
-type Connection = { id: number; name: string; url: string; key: string; enabled: boolean; state: State; uptime: number };
+type Connection = { id: number; name: string; url: string; key: string; enabled: boolean; state: State; uptime: number; bitrateMbps?: number };
 type VideoInfo = { codec: string; width?: number; height?: number; fps?: number };
 type AudioInfo = { codec: string };
 type InputInfo = { server: string; key: string; url: string; receiving: boolean; inboundBitrateMbps: number | null; outboundBitrateMbps: number | null; video: VideoInfo | null; audio: AudioInfo | null };
@@ -26,7 +26,7 @@ declare global {
       downloadUpdate: () => Promise<unknown>;
       installUpdate: () => Promise<unknown>;
       onUpdate: (cb: (event: { status: UpdateState; info?: { version?: string } | string }) => void) => () => void;
-      onEvent: (cb: (event: { id: number; state: State; message?: string }) => void) => () => void;
+      onEvent: (cb: (event: { id: number; state: State; message?: string; bitrateMbps?: number }) => void) => () => void;
     };
   }
 }
@@ -49,7 +49,7 @@ function App() {
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [diagnosticsChecking, setDiagnosticsChecking] = useState(false);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
-  const [version, setVersion] = useState('0.1.20');
+  const [version, setVersion] = useState('0.1.22');
   const [update, setUpdate] = useState<{ status: UpdateState; version?: string; message?: string }>({ status: 'idle' });
   const [logs, setLogs] = useState<string[]>(['RTMP-приёмник для OBS запущен', 'Ожидаем входящий поток из OBS']);
 
@@ -60,6 +60,8 @@ function App() {
   const activeLiveConnections = running ? liveConnections : [];
   const activeConnectingConnections = running ? connectingConnections : [];
   const liveUptime = Math.max(0, ...activeLiveConnections.map((connection) => connection.uptime));
+  const liveBitrates = activeLiveConnections.map((connection) => connection.bitrateMbps).filter((bitrate): bitrate is number => bitrate != null);
+  const outputBitrateMbps = liveBitrates.reduce((total, bitrate) => total + bitrate, 0);
   const streamInterrupted = running && activeLiveConnections.length === 0 && activeConnectingConnections.length === 0;
   const canStart = input.receiving && enabledCount > 0 && !running;
   const setupMessage = enabledCount === 0 ? 'Сначала добавьте платформу' : 'Подайте поток из OBS, чтобы запустить мультистрим';
@@ -93,7 +95,12 @@ function App() {
     setConnections((items) => items.map((connection) => {
       if (connection.id !== event.id) return connection;
       if (!connection.enabled) return { ...connection, state: 'disabled', uptime: 0 };
-      return { ...connection, state: event.state, uptime: event.state === 'live' ? connection.uptime : 0 };
+      return {
+        ...connection,
+        state: event.state,
+        uptime: event.state === 'live' ? connection.uptime : 0,
+        bitrateMbps: event.state === 'live' ? event.bitrateMbps ?? connection.bitrateMbps : undefined,
+      };
     }));
     if (event.message) setLogs((items) => [`${event.message}`, ...items]);
   }), []);
@@ -117,7 +124,7 @@ function App() {
       return;
     }
 
-    const updated: Connection = { ...target, enabled: true, state: running ? 'connecting' : 'ready', uptime: 0 };
+    const updated: Connection = { ...target, enabled: true, state: running ? 'connecting' : 'ready', uptime: 0, bitrateMbps: undefined };
     saveConnections(connections.map((connection) => connection.id === id ? updated : connection));
     if (running) window.relay?.start([updated], input.url).catch(() => undefined);
   };
@@ -148,14 +155,14 @@ function App() {
   const start = () => {
     if (!canStart) return;
     setRunning(true);
-    saveConnections(connections.map((connection) => connection.enabled ? { ...connection, state: 'connecting', uptime: 0 } : connection));
+    saveConnections(connections.map((connection) => connection.enabled ? { ...connection, state: 'connecting', uptime: 0, bitrateMbps: undefined } : connection));
     window.relay?.start(connections.filter((connection) => connection.enabled), input.url).catch(() => undefined);
     setLogs((items) => ['Мультистрим запущен: подключаем платформы', ...items]);
   };
   const stop = () => {
     setRunning(false);
     window.relay?.stop().catch(() => undefined);
-    saveConnections(connections.map((connection) => connection.state === 'live' || connection.state === 'connecting' ? { ...connection, state: 'ready', uptime: 0 } : connection));
+    saveConnections(connections.map((connection) => connection.state === 'live' || connection.state === 'connecting' ? { ...connection, state: 'ready', uptime: 0, bitrateMbps: undefined } : connection));
     setLogs((items) => ['Мультистрим остановлен', ...items]);
   };
   const copy = (value: string) => navigator.clipboard?.writeText(value).then(() => setLogs((items) => ['Скопировано в буфер обмена', ...items])).catch(() => undefined);
@@ -201,7 +208,7 @@ function App() {
       {showObsHelp && <section className="obs-guide"><div><span>СЕРВЕР В OBS</span><code>{input.server}</code><button aria-label="Скопировать сервер" onClick={() => copy(input.server)}><Clipboard size={15} /></button></div><div><span>КЛЮЧ ПОТОКА В OBS</span><code>{input.key || 'Оставьте пустым'}</code></div><p>В OBS откройте «Настройки → Трансляция», выберите «Настраиваемый…», вставьте сервер и оставьте поле ключа пустым. Затем нажмите «Запустить трансляцию» в OBS.</p></section>}
       <div className="metrics">
         <div><span>АКТИВНЫЕ ПЛАТФОРМЫ</span><strong>{enabledCount ? <>{activeLiveConnections.length} <em>/ {enabledCount}</em></> : 'Нет целей'}</strong></div>
-        <div><span>ОБЩИЙ БИТРЕЙТ</span><strong>{!running || input.outboundBitrateMbps == null ? '—' : input.outboundBitrateMbps.toFixed(1)} <em>{running && input.outboundBitrateMbps != null ? 'Мбит/с' : ''}</em></strong></div>
+        <div><span>БИТРЕЙТ НА ПЛАТФОРМЫ</span><strong>{!running || liveBitrates.length === 0 ? '—' : outputBitrateMbps.toFixed(1)} <em>{running && liveBitrates.length > 0 ? 'Мбит/с' : ''}</em></strong></div>
         <div><span>ВРЕМЯ В ЭФИРЕ</span><strong>{time(liveUptime)}</strong></div>
         <div><span>ВХОДНОЙ ПОТОК</span><strong className={input.receiving ? 'online' : 'waiting'}><i />{input.receiving ? 'ПОЛУЧЕН' : 'НЕ ПОДКЛЮЧЁН'}</strong></div>
       </div>

@@ -2,7 +2,22 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
 export type StreamTarget = { id:number; name:string; url:string; key:string; enabled:boolean };
-export type StreamEvent = { id:number; state:'connecting'|'live'|'error'|'ready'; message?:string };
+export type StreamEvent = { id:number; state:'connecting'|'live'|'error'|'ready'; message?:string; bitrateMbps?:number };
+
+export function splitFfmpegOutput(buffer: string, chunk: Buffer) {
+  const parts = `${buffer}${chunk.toString()}`.split(/\r\n|[\r\n]/);
+  return { lines: parts.slice(0, -1), remainder: parts[parts.length - 1] ?? '' };
+}
+
+export function hasPublishedFrame(line: string) {
+  const match = /^frame=\s*(\d+)/i.exec(line);
+  return match ? Number(match[1]) > 0 : false;
+}
+
+export function parseBitrateMbps(line: string) {
+  const match = /^bitrate=\s*([\d.]+)\s*kbits\/s/i.exec(line);
+  return match ? Number(match[1]) / 1000 : undefined;
+}
 
 export class StreamManager extends EventEmitter {
   private processes = new Map<number, ChildProcess>();
@@ -27,10 +42,11 @@ export class StreamManager extends EventEmitter {
     this.diagnostics.delete(target.id);
     this.emit('event', { id: target.id, state: 'connecting' } satisfies StreamEvent);
 
-    const output = `${target.url}/${target.key}`;
-    const child = spawn(this.ffmpeg, ['-i', inputUrl, '-c', 'copy', '-f', 'flv', output], { windowsHide: true });
+    const output = `${target.url.replace(/\/+$/, '')}/${target.key.trim()}`;
+    const child = spawn(this.ffmpeg, ['-nostats', '-progress', 'pipe:2', '-thread_queue_size', '8192', '-i', inputUrl, '-c', 'copy', '-f', 'flv', output], { windowsHide: true });
     let stderrBuffer = '';
     let failureReported = false;
+    let liveReported = false;
 
     const reportFailure = (fallback: string) => {
       if (failureReported || this.stopping.has(target.id)) return;
@@ -45,10 +61,16 @@ export class StreamManager extends EventEmitter {
       const line = this.redact(rawLine.trim(), target);
       if (!line) return;
 
-      if (!this.stopping.has(target.id) && /connected|handshake|frame=/.test(line)) {
+      if (!liveReported && !this.stopping.has(target.id) && hasPublishedFrame(line)) {
+        liveReported = true;
         this.clearConnectionTimer(target.id);
         this.retries.delete(target.id);
         this.emit('event', { id: target.id, state: 'live' } satisfies StreamEvent);
+      }
+
+      const bitrateMbps = parseBitrateMbps(line);
+      if (liveReported && bitrateMbps != null && Number.isFinite(bitrateMbps)) {
+        this.emit('event', { id: target.id, state: 'live', bitrateMbps } satisfies StreamEvent);
       }
 
       const harmlessFlvWarning = /failed to update header with correct (duration|filesize)/i.test(line);
@@ -61,15 +83,15 @@ export class StreamManager extends EventEmitter {
     this.processes.set(target.id, child);
     const connectionTimer = setTimeout(() => {
       this.connectionTimers.delete(target.id);
-      if (this.processes.get(target.id) !== child || this.stopping.has(target.id)) return;
+      if (liveReported || this.processes.get(target.id) !== child || this.stopping.has(target.id)) return;
       this.processes.delete(target.id);
       reportFailure('Не удалось подключиться к платформе за 30 секунд');
       child.kill('SIGTERM');
     }, 30_000);
     this.connectionTimers.set(target.id, connectionTimer);
     child.stderr?.on('data', (chunk:Buffer) => {
-      const lines = `${stderrBuffer}${chunk.toString()}`.split(/\r?\n/);
-      stderrBuffer = lines.pop() ?? '';
+      const { lines, remainder } = splitFfmpegOutput(stderrBuffer, chunk);
+      stderrBuffer = remainder;
       lines.forEach(handleStderr);
     });
     child.on('error', (error) => {
@@ -81,8 +103,8 @@ export class StreamManager extends EventEmitter {
     child.on('exit', (code) => {
       if (this.processes.get(target.id) !== child) return;
       this.clearConnectionTimer(target.id);
-      this.processes.delete(target.id);
       handleStderr(stderrBuffer);
+      this.processes.delete(target.id);
       reportFailure(`Соединение с платформой закрыто (код FFmpeg: ${code ?? 'unknown'})`);
     });
   }

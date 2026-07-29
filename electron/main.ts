@@ -197,16 +197,16 @@ app.whenReady().then(() => {
   ipcMain.handle('key:encrypt', (_, value: string) => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(value).toString('base64') : value);
   ipcMain.handle('update:check', async () => {
     if (!app.isPackaged) return { status: 'dev' };
-    try { const result = await autoUpdater.checkForUpdates(); return { status: result?.updateInfo.version === app.getVersion() ? 'current' : 'available', version: result?.updateInfo.version }; }
+    try { const result = await autoUpdater.checkForUpdates(); return { status: result?.updateInfo.version === app.getVersion() ? 'current' : 'downloading', version: result?.updateInfo.version }; }
     catch (error) { return { status: 'error', message: String(error) }; }
   });
   ipcMain.handle('update:download', async () => { await autoUpdater.downloadUpdate(); return true; });
   ipcMain.handle('update:install', () => autoUpdater.quitAndInstall());
 
-  autoUpdater.autoDownload = false;
+  autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('checking-for-update', () => sendUpdate('checking'));
-  autoUpdater.on('update-available', (info) => sendUpdate('available', info));
+  autoUpdater.on('update-available', (info) => sendUpdate('downloading', info));
   autoUpdater.on('update-not-available', () => sendUpdate('current'));
   autoUpdater.on('download-progress', (progress) => sendUpdate('downloading', progress));
   autoUpdater.on('update-downloaded', () => sendUpdate('downloaded'));

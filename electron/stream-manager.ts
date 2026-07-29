@@ -28,7 +28,7 @@ export class StreamManager extends EventEmitter {
     this.emit('event', { id: target.id, state: 'connecting' } satisfies StreamEvent);
 
     const output = `${target.url}/${target.key}`;
-    const child = spawn(this.ffmpeg, ['-re', '-i', inputUrl, '-c', 'copy', '-f', 'flv', output], { windowsHide: true });
+    const child = spawn(this.ffmpeg, ['-i', inputUrl, '-c', 'copy', '-f', 'flv', output], { windowsHide: true });
     let stderrBuffer = '';
     let failureReported = false;
 

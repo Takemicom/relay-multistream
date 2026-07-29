@@ -54,7 +54,7 @@ function startMediaMtx() {
   const executable = path.join(bundledRoot, 'mediamtx', 'mediamtx.exe');
   if (!existsSync(executable)) { console.warn('MediaMTX is missing:', executable); return; }
   const config = path.join(app.getPath('userData'), 'mediamtx.yml');
-  writeFileSync(config, 'logLevel: info\nrtmp: true\nrtmpAddress: :1935\napi: true\napiAddress: 127.0.0.1:9997\npaths:\n  live/relay:\n    source: publisher\n');
+  writeFileSync(config, 'logLevel: info\nreadTimeout: 30s\nwriteTimeout: 30s\nwriteQueueSize: 4096\nrtmp: true\nrtmpAddress: :1935\napi: true\napiAddress: 127.0.0.1:9997\npaths:\n  live/relay:\n    source: publisher\n');
   mediaMtx = spawn(executable, [config], { windowsHide: true });
   mediaMtx.on('error', (error) => console.error('MediaMTX error', error));
   mediaMtx.on('exit', () => { mediaMtx = undefined; });

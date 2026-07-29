@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, Menu, safeStorage } from 'electron';
 import path from 'node:path';
+import net from 'node:net';
 import { spawn, ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { autoUpdater } from 'electron-updater';
@@ -11,6 +12,7 @@ const bundledRoot = app.isPackaged
   ? path.join(process.resourcesPath, 'app.asar.unpacked', 'work')
   : path.join(app.getAppPath(), 'work');
 const bundledFfmpeg = path.join(bundledRoot, 'ffmpeg', 'ffmpeg-master-latest-win64-gpl', 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+const bundledFfprobe = path.join(bundledRoot, 'ffmpeg', 'ffmpeg-master-latest-win64-gpl', 'bin', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
 const manager = new StreamManager(process.env.FFMPEG_PATH || bundledFfmpeg);
 // MediaMTX expects the publishing path inside OBS's Server field.  Splitting
 // it into server `/live` and key `relay` lets OBS connect but then makes the
@@ -18,8 +20,12 @@ const manager = new StreamManager(process.env.FFMPEG_PATH || bundledFfmpeg);
 const OBS_SERVER = 'rtmp://127.0.0.1:1935/live/relay';
 const INPUT_URL = OBS_SERVER;
 const configPath = () => path.join(app.getPath('userData'), 'connections.json');
+let lastBitrateSample: { at: number; received: number; sent: number } | undefined;
+let smoothedBitrate: { inbound: number; outbound: number } | undefined;
 
 type PersistedConnection = { id:number; name:string; url:string; key:string; enabled:boolean };
+type InputTrack = { type?: string; codec?: string; width?: number; height?: number; fps?: number };
+type DiagnosticTarget = Pick<PersistedConnection, 'id' | 'name' | 'url' | 'enabled'>;
 
 function loadConnections() {
   try {
@@ -55,28 +61,135 @@ function startMediaMtx() {
 }
 
 function sendUpdate(status: string, info?: unknown) {
-  win?.webContents.send('update:status', { status, info });
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('update:status', { status, info });
+}
+
+function sendToRenderer(channel: string, payload: unknown) {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, payload);
 }
 
 async function inputStatus() {
   try {
     const response = await fetch('http://127.0.0.1:9997/v3/paths/list');
     if (!response.ok) throw new Error(`MediaMTX API returned ${response.status}`);
-    const payload = await response.json() as { items?: Array<{ name?: string; ready?: boolean; source?: { type?: string } }> };
+    const payload = await response.json() as { items?: Array<{ name?: string; ready?: boolean; source?: { type?: string }; inboundBytes?: number; outboundBytes?: number; bytesReceived?: number; bytesSent?: number; tracks?: InputTrack[] }> };
     const input = payload.items?.find((item) => item.name === 'live/relay');
-    return { server: OBS_SERVER, key: '', url: INPUT_URL, receiving: Boolean(input?.ready || input?.source?.type === 'rtmp') };
+    const receiving = Boolean(input?.ready || input?.source?.type === 'rtmp');
+    const now = Date.now();
+    const received = input?.inboundBytes ?? input?.bytesReceived ?? 0;
+    const sent = input?.outboundBytes ?? input?.bytesSent ?? 0;
+    const tracks = input?.tracks ?? [];
+    const videoTrack = tracks.find((track) => /h26[45]|av1|vp[89]|video/i.test(`${track.codec ?? ''} ${track.type ?? ''}`));
+    const audioTrack = tracks.find((track) => /aac|opus|mp3|audio/i.test(`${track.codec ?? ''} ${track.type ?? ''}`));
+    let inboundBitrateMbps: number | null = null;
+    let outboundBitrateMbps: number | null = null;
+
+    if (receiving && lastBitrateSample) {
+      const elapsedSeconds = (now - lastBitrateSample.at) / 1000;
+      const receivedDelta = received - lastBitrateSample.received;
+      const sentDelta = sent - lastBitrateSample.sent;
+      if (elapsedSeconds > 0 && receivedDelta >= 0 && sentDelta >= 0) {
+        const inboundInstant = (receivedDelta * 8) / elapsedSeconds / 1_000_000;
+        const outboundInstant = (sentDelta * 8) / elapsedSeconds / 1_000_000;
+        smoothedBitrate = smoothedBitrate
+          ? { inbound: smoothedBitrate.inbound * 0.65 + inboundInstant * 0.35, outbound: smoothedBitrate.outbound * 0.65 + outboundInstant * 0.35 }
+          : { inbound: inboundInstant, outbound: outboundInstant };
+        inboundBitrateMbps = Number(smoothedBitrate.inbound.toFixed(1));
+        outboundBitrateMbps = Number(smoothedBitrate.outbound.toFixed(1));
+      }
+    }
+
+    lastBitrateSample = receiving ? { at: now, received, sent } : undefined;
+    if (!receiving) smoothedBitrate = undefined;
+    return {
+      server: OBS_SERVER,
+      key: '',
+      url: INPUT_URL,
+      receiving,
+      inboundBitrateMbps,
+      outboundBitrateMbps,
+      video: videoTrack ? { codec: videoTrack.codec ?? videoTrack.type ?? 'Видео', width: videoTrack.width, height: videoTrack.height, fps: videoTrack.fps } : null,
+      audio: audioTrack ? { codec: audioTrack.codec ?? audioTrack.type ?? 'Аудио' } : null,
+    };
   } catch {
-    return { server: OBS_SERVER, key: '', url: INPUT_URL, receiving: false };
+    lastBitrateSample = undefined;
+    smoothedBitrate = undefined;
+    return { server: OBS_SERVER, key: '', url: INPUT_URL, receiving: false, inboundBitrateMbps: null, outboundBitrateMbps: null, video: null, audio: null };
   }
+}
+
+function testRtmpEndpoint(target: DiagnosticTarget) {
+  return new Promise<{ id: number; name: string; status: 'ok' | 'error'; message: string }>((resolve) => {
+    try {
+      const endpoint = new URL(target.url);
+      if (!['rtmp:', 'rtmps:'].includes(endpoint.protocol) || !endpoint.hostname) throw new Error('укажите адрес формата rtmp://…');
+      const port = Number(endpoint.port || (endpoint.protocol === 'rtmps:' ? 443 : 1935));
+      const socket = net.createConnection({ host: endpoint.hostname, port });
+      const done = (status: 'ok' | 'error', message: string) => {
+        socket.removeAllListeners();
+        socket.destroy();
+        resolve({ id: target.id, name: target.name, status, message });
+      };
+      socket.setTimeout(5000);
+      socket.once('connect', () => done('ok', `${endpoint.hostname}:${port} доступен`));
+      socket.once('timeout', () => done('error', `${endpoint.hostname}:${port} не ответил за 5 секунд`));
+      socket.once('error', () => done('error', `Нет соединения с ${endpoint.hostname}:${port}`));
+    } catch (error) {
+      resolve({ id: target.id, name: target.name, status: 'error', message: error instanceof Error ? error.message : 'Некорректный RTMP-адрес' });
+    }
+  });
+}
+
+function probeInput() {
+  return new Promise<{ video: { codec: string; width?: number; height?: number; fps?: number } | null; audio: { codec: string } | null }>((resolve) => {
+    const probe = spawn(bundledFfprobe, ['-v', 'error', '-show_entries', 'stream=codec_name,codec_type,width,height,r_frame_rate', '-of', 'json', INPUT_URL], { windowsHide: true });
+    let output = '';
+    let settled = false;
+    const finish = (value: { video: { codec: string; width?: number; height?: number; fps?: number } | null; audio: { codec: string } | null }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(value);
+    };
+    const timeout = setTimeout(() => {
+      probe.kill();
+      finish({ video: null, audio: null });
+    }, 5000);
+    probe.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    probe.on('error', () => finish({ video: null, audio: null }));
+    probe.on('exit', () => {
+      try {
+        const streams = (JSON.parse(output) as { streams?: Array<{ codec_name?: string; codec_type?: string; width?: number; height?: number; r_frame_rate?: string }> }).streams ?? [];
+        const videoStream = streams.find((stream) => stream.codec_type === 'video');
+        const audioStream = streams.find((stream) => stream.codec_type === 'audio');
+        const [numerator, denominator] = videoStream?.r_frame_rate?.split('/').map(Number) ?? [];
+        const fps = numerator && denominator ? Number((numerator / denominator).toFixed(2)) : undefined;
+        finish({
+          video: videoStream?.codec_name ? { codec: videoStream.codec_name.toUpperCase(), width: videoStream.width, height: videoStream.height, fps } : null,
+          audio: audioStream?.codec_name ? { codec: audioStream.codec_name.toUpperCase() } : null,
+        });
+      } catch {
+        finish({ video: null, audio: null });
+      }
+    });
+  });
 }
 
 app.whenReady().then(() => {
   startMediaMtx();
   createWindow();
-  manager.on('event', (event) => win?.webContents.send('stream:event', event));
+  manager.on('event', (event) => sendToRenderer('stream:event', event));
   ipcMain.handle('stream:start', (_, targets) => { targets.forEach((target: any) => manager.start(target, INPUT_URL)); return true; });
   ipcMain.handle('stream:stop', (_, id) => { id ? manager.stop(id) : manager.stopAll(); return true; });
   ipcMain.handle('stream:input', () => inputStatus());
+  ipcMain.handle('stream:diagnose', async (_, targets: DiagnosticTarget[]) => {
+    const input = await inputStatus();
+    const probe = input.receiving ? await probeInput() : { video: null, audio: null };
+    return {
+      input: { ...input, video: probe.video ?? input.video, audio: probe.audio ?? input.audio },
+      targets: await Promise.all(targets.filter((target) => target.enabled).map(testRtmpEndpoint)),
+    };
+  });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), packaged: app.isPackaged }));
   ipcMain.handle('config:load', () => loadConnections());
   ipcMain.handle('config:save', (_, connections) => saveConnections(connections));

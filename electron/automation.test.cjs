@@ -1,0 +1,30 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Automation } = require(process.env.RELAY_AUTOMATION || './automation.js');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const file = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-rules-')), 'rules.json');
+test('automation executes only configured actions, persists and throttles matching events', async () => {
+  const p = file(), executed = [];
+  const automation = new Automation(p, async rule => executed.push(rule), () => assert.fail('unexpected error'));
+  const rule = { id: 'rule1', enabled: true, kind: 'chat', source: 'Twitch', contains: 'hello', action: 'notify', value: 'Configured text', sound: false };
+  automation.save([rule]);
+  const event = { id: '1', source: 'Twitch', kind: 'chat', at: '2026-01-01', text: 'hello; run code' };
+  automation.trigger(event); automation.trigger(event);
+  await tick();
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].value, 'Configured text');
+  assert.deepEqual(new Automation(p, async () => {}, () => {}).list(), [rule]);
+  const before = fs.readFileSync(p, 'utf8');
+  assert.throws(() => automation.save([{ ...rule, action: 'shell' }]));
+  assert.equal(fs.readFileSync(p, 'utf8'), before);
+});
+test('invalid existing rules are preserved and cannot be replaced silently', () => {
+  const p = file(); fs.writeFileSync(p, '{broken');
+  const automation = new Automation(p, async () => {}, () => {});
+  assert.throws(() => automation.list());
+  assert.throws(() => automation.save([]));
+  assert.equal(fs.readFileSync(p, 'utf8'), '{broken');
+});

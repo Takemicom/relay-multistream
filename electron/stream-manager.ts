@@ -25,12 +25,23 @@ export class StreamManager extends EventEmitter {
   private retries = new Map<number, number>();
   private retryTimers = new Map<number, NodeJS.Timeout>();
   private connectionTimers = new Map<number, NodeJS.Timeout>();
+  private progressTimers = new Map<number, NodeJS.Timeout>();
   private targets = new Map<number, StreamTarget>();
+  private inputs = new Map<number, string>();
   private diagnostics = new Map<number, string[]>();
 
   constructor(private readonly ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg') { super(); }
 
+  hasProcess(id: number) { return this.processes.has(id); }
+  activeIds() { return [...this.targets.keys()]; }
+
   start(target: StreamTarget, inputUrl:string) {
+    if (!target.enabled) return;
+    const retry = this.retryTimers.get(target.id);
+    if (retry) clearTimeout(retry);
+    this.retryTimers.delete(target.id);
+    this.targets.set(target.id, target);
+    this.inputs.set(target.id, inputUrl);
     this.stopping.delete(target.id);
     this.startProcess(target, inputUrl);
   }
@@ -47,19 +58,36 @@ export class StreamManager extends EventEmitter {
     let stderrBuffer = '';
     let failureReported = false;
     let liveReported = false;
+    let timeoutFailure = false;
+    let progressFailure = false;
+    let lastFrame = 0;
 
     const reportFailure = (fallback: string) => {
       if (failureReported || this.stopping.has(target.id)) return;
       failureReported = true;
       const details = this.diagnostics.get(target.id);
       const specific = details?.slice().reverse().find((line) => /(server error|denied|refused|broken pipe|invalid|timed out|not found)/i.test(line));
-      this.fail(target, specific ?? (details ? details[details.length - 1] : undefined) ?? fallback);
+      this.fail(target, inputUrl, specific ?? (details ? details[details.length - 1] : undefined) ?? fallback);
     };
 
     const handleStderr = (rawLine: string) => {
       if (this.processes.get(target.id) !== child) return;
       const line = this.redact(rawLine.trim(), target);
       if (!line) return;
+
+      const frame = /^frame=\s*(\d+)/i.exec(line);
+      const frameNumber = frame ? Number(frame[1]) : 0;
+      if (frameNumber > lastFrame && !this.stopping.has(target.id)) {
+        lastFrame = frameNumber;
+        this.clearProgressTimer(target.id);
+        const timer = setTimeout(() => {
+          this.progressTimers.delete(target.id);
+          if (this.processes.get(target.id) !== child || this.stopping.has(target.id)) return;
+          progressFailure = true;
+          child.kill('SIGTERM');
+        }, 45_000);
+        this.progressTimers.set(target.id, timer);
+      }
 
       if (!liveReported && !this.stopping.has(target.id) && hasPublishedFrame(line)) {
         liveReported = true;
@@ -84,43 +112,55 @@ export class StreamManager extends EventEmitter {
     const connectionTimer = setTimeout(() => {
       this.connectionTimers.delete(target.id);
       if (liveReported || this.processes.get(target.id) !== child || this.stopping.has(target.id)) return;
-      this.processes.delete(target.id);
-      reportFailure('Не удалось подключиться к платформе за 30 секунд');
+      timeoutFailure = true;
       child.kill('SIGTERM');
     }, 30_000);
     this.connectionTimers.set(target.id, connectionTimer);
     child.stderr?.on('data', (chunk:Buffer) => {
       const { lines, remainder } = splitFfmpegOutput(stderrBuffer, chunk);
-      stderrBuffer = remainder;
+      stderrBuffer = remainder.slice(-65536);
       lines.forEach(handleStderr);
     });
     child.on('error', (error) => {
       if (this.processes.get(target.id) !== child) return;
       this.clearConnectionTimer(target.id);
+      this.clearProgressTimer(target.id);
       this.processes.delete(target.id);
+      if (this.stopping.delete(target.id)) return;
       reportFailure(`Не удалось запустить FFmpeg: ${this.redact(error.message, target)}`);
     });
     child.on('exit', (code) => {
       if (this.processes.get(target.id) !== child) return;
       this.clearConnectionTimer(target.id);
       handleStderr(stderrBuffer);
+      this.clearProgressTimer(target.id);
       this.processes.delete(target.id);
-      reportFailure(`Соединение с платформой закрыто (код FFmpeg: ${code ?? 'unknown'})`);
+      if (this.stopping.delete(target.id)) return;
+      if (child.killed && !timeoutFailure && !progressFailure) {
+        const next = this.targets.get(target.id);
+        const nextInput = this.inputs.get(target.id);
+        if (next && nextInput) this.startProcess(next, nextInput);
+        return;
+      }
+      reportFailure(progressFailure ? 'Нет новых кадров в течение 45 секунд' : timeoutFailure ? 'Не удалось подключиться к платформе за 30 секунд' : `Соединение с платформой закрыто (код FFmpeg: ${code ?? 'unknown'})`);
     });
   }
 
   stop(id:number) {
     this.stopping.add(id);
     this.clearConnectionTimer(id);
+    this.clearProgressTimer(id);
     this.diagnostics.delete(id);
     this.retries.delete(id);
+    this.targets.delete(id);
+    this.inputs.delete(id);
     const retryTimer = this.retryTimers.get(id);
     if (retryTimer) clearTimeout(retryTimer);
     this.retryTimers.delete(id);
 
     const process = this.processes.get(id);
     if (process) process.kill('SIGTERM');
-    this.processes.delete(id);
+    else this.stopping.delete(id);
     this.emit('event', { id, state: 'ready' } satisfies StreamEvent);
   }
 
@@ -129,16 +169,17 @@ export class StreamManager extends EventEmitter {
     ids.forEach((id) => this.stop(id));
   }
 
-  private fail(target:StreamTarget, message:string) {
+  private fail(target:StreamTarget, inputUrl:string, message:string) {
     this.clearConnectionTimer(target.id);
     this.emit('event', { id: target.id, state: 'error', message } satisfies StreamEvent);
     const retry = (this.retries.get(target.id) || 0) + 1;
     this.retries.set(target.id, retry);
-    if (retry <= 5 && !this.stopping.has(target.id)) {
+    if (!this.stopping.has(target.id) && this.targets.has(target.id)) {
       const timer = setTimeout(() => {
         this.retryTimers.delete(target.id);
-        this.startProcess(target, process.env.RELAY_INPUT || 'rtmp://127.0.0.1:1935/live/relay');
-      }, Math.min(retry * 3000, 15000));
+        const next = this.targets.get(target.id);
+        if (next) this.startProcess(next, this.inputs.get(target.id) ?? inputUrl);
+      }, Math.min(retry * 3000, 30000));
       this.retryTimers.set(target.id, timer);
     }
   }
@@ -149,8 +190,16 @@ export class StreamManager extends EventEmitter {
     this.connectionTimers.delete(id);
   }
 
+  private clearProgressTimer(id: number) {
+    const timer = this.progressTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.progressTimers.delete(id);
+  }
+
   private redact(message: string, target: StreamTarget) {
-    const withoutKey = target.key ? message.split(target.key).join('[скрыт]') : message;
-    return withoutKey.replace(/(rtmps?:\/\/[^/\s]+\/)[^\s'"]+/gi, '$1[скрыт]');
+    let withoutKey = message;
+    for (const key of new Set([target.key, target.key.trim()])) if (key) withoutKey = withoutKey.split(key).join('[скрыт]');
+    if (target.url) withoutKey = withoutKey.split(target.url).join('[адрес скрыт]');
+    return withoutKey.replace(/(?:rtmps?|https?):\/\/[^\s'"]+/gi, '[адрес скрыт]');
   }
 }

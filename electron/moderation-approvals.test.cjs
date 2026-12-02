@@ -1,0 +1,20 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventBus } = require(process.env.RELAY_EVENT_BUS || './event-bus.js');
+const { ModerationApprovals } = require(process.env.RELAY_MODERATION || './moderation-approvals.js');
+test('API moderation cannot execute without a separate human decision', async () => {
+  const bus = new EventBus(), notices = [], actions = [];
+  bus.publish({ id: 'm1', source: 'Twitch', kind: 'chat', at: '2026-01-01', userId: '123', userName: 'viewer', text: 'hello' });
+  const queue = new ModerationApprovals(bus, item => notices.push(item), async (...args) => actions.push(args));
+  assert.throws(() => queue.propose({ type: 'moderation.propose', action: 'ban', messageId: 'missing', userId: '123' }));
+  const proposed = queue.propose({ type: 'moderation.propose', action: 'ban', messageId: 'm1', userId: '123' });
+  assert.equal(proposed.confirmed, false);
+  assert.equal(actions.length, 0);
+  assert.equal(notices.length, 1);
+  assert.equal((await queue.decide(proposed.approvalId, false)).state, 'rejected');
+  assert.equal(actions.length, 0);
+  await assert.rejects(queue.decide(proposed.approvalId, true));
+  const second = queue.propose({ type: 'moderation.propose', action: 'timeout', messageId: 'm1', userId: '123', duration: 60 });
+  assert.equal((await queue.decide(second.approvalId, true)).confirmed, true);
+  assert.deepEqual(actions[0], ['Twitch', 'timeout', 'm1', '123', 60]);
+});

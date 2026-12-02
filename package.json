@@ -1,12 +1,13 @@
 {
   "name": "multistream-desktop",
-  "version": "0.1.22",
+  "version": "0.1.23",
   "productName": "Relay Multistream",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "build": "tsc && vite build && tsc -p electron/tsconfig.json",
+    "test": "node electron/run-tests.cjs",
     "preview": "vite preview",
     "start": "electron .",
     "dist": "npm run build && electron-builder --win nsis --publish never"
@@ -34,7 +35,7 @@
     "productName": "Relay Multistream",
     "artifactName": "Relay-Multistream-Setup-${version}.${ext}",
     "directories": {"output":"release"},
-    "files": ["dist/**/*", "dist-electron/**/*", "assets/**/*", "work/ffmpeg/**/*", "work/mediamtx/**/*", "package.json"],
+    "files": ["dist/**/*", "dist-electron/**/*", "assets/**/*", "work/ffmpeg/**/*", "work/mediamtx/**/*", "README.md", "API.md", "package.json"],
     "asarUnpack": ["work/**/*"],
     "win": {"target":"nsis"},
     "nsis": {"oneClick":false, "allowToChangeInstallationDirectory":true, "createDesktopShortcut":true, "createStartMenuShortcut":true}

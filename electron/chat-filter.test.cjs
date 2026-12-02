@@ -1,0 +1,20 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { ChatFilter } = require(process.env.RELAY_CHAT_FILTER || './chat-filter.js');
+test('word and repeat filters mark events and preserve corrupt configuration', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-filter-'));
+  const p = path.join(dir, 'filter.json'), filter = new ChatFilter(p);
+  filter.save({ words: ['spam'], spam: true });
+  const event = { id: '1', source: 'Twitch', kind: 'chat', at: '2026-01-01', text: 'SPAM here', userId: '42' };
+  assert.deepEqual(filter.classify(event), ['word']);
+  assert.deepEqual(filter.classify({ ...event, id: '2' }), ['word', 'repeat']);
+  assert.deepEqual(new ChatFilter(p).get(), { words: ['spam'], spam: true });
+  fs.writeFileSync(p, '{broken');
+  const broken = new ChatFilter(p);
+  assert.deepEqual(broken.classify(event), ['filter_unavailable']);
+  assert.throws(() => broken.save({ words: [], spam: false }));
+  assert.equal(fs.readFileSync(p, 'utf8'), '{broken');
+});
